@@ -126,7 +126,23 @@ alter policy garmin_originals_reserved_insert on storage.objects with check(
  and exists(select 1 from public.garmin_original_archives a,jsonb_array_elements(a.chunks) with ordinality c(value,n)
  where a.owner_id=(select auth.uid()) and a.status='uploading' and a.storage_backend='supabase'
  and name=a.owner_id::text||'/'||a.archive_id||'/'||lpad((n-1)::text,6,'0')||'-'||(value->>'sha256')||'.bin'
- and (metadata is null or metadata->>'size'=value->>'size')));
+ ));
 alter policy sports_series_reserved_upload on storage.objects with check(
  bucket_id='garmin-sports-series' and exists(select 1 from public.garmin_activity_series s
  where s.athlete_id=(select auth.uid()) and s.status='uploading' and s.storage_backend='supabase' and name=s.athlete_id::text||'/'||s.activity_id::text||'/'||s.sha256||'.gz'));
+
+-- Prevent a parallel manual import from taking space that a Garmin callback
+-- has already reserved: account for all original chunks before reducing the job reservation.
+create or replace function public.stage_garmin_api_original_r2(p_job uuid,p_manifest jsonb) returns void language plpgsql security invoker set search_path='' as $$
+declare j public.garmin_api_files;a public.garmin_original_archives;
+begin
+ perform pg_catalog.pg_advisory_xact_lock(681026116);
+ select * into strict j from public.garmin_api_files where id=p_job and storage_backend='r2' for update;
+ select * into a from public.garmin_original_archives where owner_id=j.athlete_id and archive_id=p_manifest->>'archive_id';
+ if found and (a.storage_backend<>'r2' or a.chunks<>p_manifest->'chunks' or a.byte_size<>(p_manifest->>'byte_size')::bigint) then raise exception 'archive_backend_conflict';end if;
+ perform public.stage_garmin_api_original(p_job,p_manifest);
+ update public.garmin_original_archives set storage_backend='r2' where owner_id=j.athlete_id and archive_id=p_manifest->>'archive_id';
+ insert into public.activity_r2_objects(object_key,byte_size)
+ select 'originals/'||j.athlete_id::text||'/'||(p_manifest->>'archive_id')||'/'||lpad((n-1)::text,6,'0')||'-'||(value->>'sha256')||'.bin',(value->>'size')::integer
+ from jsonb_array_elements(p_manifest->'chunks') with ordinality c(value,n) on conflict do nothing;
+end $$;
