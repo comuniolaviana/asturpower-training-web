@@ -1,5 +1,6 @@
 // Import of user-provided Garmin export summaries from an existing private vault.
 // Storage chunks are read on demand, SHA-256 verified, and never republished.
+import {readUserR2} from '../../shared/activity-r2-protocol.mjs';
 import {zipEntries,unzipEntry} from './garmin-original-zip.js';
 import {originalChunkPath,originalIdentity,sha256,ORIGINAL_CHUNK_BYTES,ORIGINAL_BUDGET_BYTES} from './garmin-original-vault.js';
 
@@ -40,7 +41,7 @@ export async function openPrivateGarminArchive(client,ownerId,archiveId,{signal,
  stopIfAborted(signal);
  const identity=await client.auth.getUser();
  if(identity.error||identity.data?.user?.id!==ownerId)throw new Error('La sesión ha cambiado. Vuelve a entrar en AsturPower.');
- const result=await client.from('garmin_original_archives').select('archive_id,filename,byte_size,status,chunks')
+ const result=await client.from('garmin_original_archives').select('archive_id,filename,byte_size,status,chunks,storage_backend')
   .eq('owner_id',ownerId).eq('archive_id',archiveId).single();
  const row=result.data;
  if(result.error||!row||row.status!=='ready'||!Array.isArray(row.chunks)||row.chunks.length<1||row.chunks.length>200||
@@ -49,14 +50,14 @@ export async function openPrivateGarminArchive(client,ownerId,archiveId,{signal,
   row.chunks.reduce((sum,c)=>sum+c.size,0)!==row.byte_size||await originalIdentity(row.chunks,row.byte_size)!==archiveId){
   throw new Error('La copia original todavía no está lista o no supera la comprobación del manifiesto.');
  }
- const bucket=client.storage.from('garmin-originals'),cache=new Map(),inflight=new Map();let transferred=0;
+ const bucket=row.storage_backend==='r2'?null:client.storage.from('garmin-originals'),cache=new Map(),inflight=new Map();let transferred=0;
  async function chunk(index){
   stopIfAborted(signal);
   if(cache.has(index))return cache.get(index);
   if(inflight.has(index))return inflight.get(index);
   const loading=(async()=>{
    const part=row.chunks[index],path=originalChunkPath(ownerId,archiveId,index,part.sha256);
-   const downloaded=await bucket.download(path);
+   const downloaded=row.storage_backend==='r2'?{data:await readUserR2(client,{kind:'original',owner:ownerId,id:archiveId,index,sha:part.sha256},{signal})}:await bucket.download(path);
    if(downloaded.error||!downloaded.data||downloaded.data.size!==part.size)throw new Error('No se ha podido leer un fragmento del archivo privado.');
    const bytes=new Uint8Array(await downloaded.data.arrayBuffer());
    if(await sha256(bytes)!==part.sha256)throw new Error('La comprobación SHA-256 de un fragmento ha fallado. Se ha detenido la lectura.');
