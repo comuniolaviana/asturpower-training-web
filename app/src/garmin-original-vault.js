@@ -1,5 +1,6 @@
 // All original bytes are retained. The manifest hashes ordered 4 MiB chunks.
 // User JWT + Storage RLS only. No privileged key or public/signed download URL.
+import {readUserR2} from '../../shared/activity-r2-protocol.mjs';
 export const ORIGINAL_BUCKET='garmin-originals';
 export const ORIGINAL_CHUNK_BYTES=4*1024*1024;
 export const ORIGINAL_BUDGET_BYTES=800*1024*1024;
@@ -80,7 +81,7 @@ export async function listOriginals(client,ownerId){
 }
 export async function downloadOriginal(client,ownerId,archiveId,{signal,onProgress=()=>{},onChunk=null}={}){
  await ownSession(client,ownerId);
- const result=await client.from('garmin_original_archives').select('archive_id,filename,byte_size,chunks,status')
+ const result=await client.from('garmin_original_archives').select('archive_id,filename,byte_size,chunks,status,storage_backend')
   .eq('owner_id',ownerId).eq('archive_id',archiveId).single();
  const row=result.data;
  if(result.error||!row||row.status!=='ready'||!Array.isArray(row.chunks)||row.chunks.length>200||
@@ -92,7 +93,7 @@ export async function downloadOriginal(client,ownerId,archiveId,{signal,onProgre
  for(let i=0;i<row.chunks.length;i++){
   cancelled(signal);await ownSession(client,ownerId);
   const part=row.chunks[i],path=originalChunkPath(ownerId,archiveId,i,part.sha256);
-  const downloaded=await client.storage.from(ORIGINAL_BUCKET).download(path);
+  const downloaded=row.storage_backend==='r2'?{data:await readUserR2(client,{kind:'original',owner:ownerId,id:archiveId,index:i,sha:part.sha256},{signal})}:await client.storage.from(ORIGINAL_BUCKET).download(path);
   if(downloaded.error||!downloaded.data||downloaded.data.size!==part.size)
    throw new Error('No se pudo recuperar un fragmento completo. La descarga no está terminada.');
   const bytes=await downloaded.data.arrayBuffer();
