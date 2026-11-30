@@ -1,5 +1,5 @@
 // Share activity sport measurements, never the account ZIP or location/identity fields.
-import {readUserR2} from '../../shared/activity-r2-protocol.mjs';
+import {readUserR2,writeUserR2} from '../../shared/activity-r2-protocol.mjs';
 import {chartPreview} from './garmin-fit-charts.js';
 import {mountFitCharts} from './garmin-fit-chart-ui.js';
 const BUCKET='garmin-sports-series',MAX=4*1024*1024,MAX_JSON=64*1024*1024;
@@ -17,7 +17,7 @@ async function bytesOf(stream,max){
 export function sportsSeriesReservationMessage(error){
  const code=String(error?.code??''),message=String(error?.message??'');
  if(code==='54000'&&message.includes('series_storage_budget_exceeded'))
-  return 'El almacenamiento deportivo tiene agotado su presupuesto interno de 800 MiB. No repitas la importación: hay que ampliar la capacidad de forma controlada. Los originales y las series ya guardadas no se han borrado.';
+  return 'El almacenamiento deportivo ha alcanzado su presupuesto interno de seguridad. No repitas la importación: hay que ampliar la capacidad de forma controlada. Los originales y las series ya guardadas no se han borrado.';
  if(message.includes('series_manifest_conflict'))
   return 'La actividad ya tiene una serie deportiva distinta. No se ha sobrescrito; solicita revisión antes de reemplazarla.';
  if(message.includes('owned_fit_required'))
@@ -35,10 +35,12 @@ export async function saveSportSeries(client,ownerId,activityId,decoded){
  const reservation=await client.rpc('reserve_activity_series',{p_activity_id:activityId,p_sha:sha,p_bytes:bytes.length});
  if(reservation.error)throw new Error(sportsSeriesReservationMessage(reservation.error));
  if(typeof reservation.data!=='string')throw new Error(sportsSeriesReservationMessage(null));
- const storage=client.storage.from(BUCKET),sent=await storage.upload(reservation.data,new Blob([bytes]),{contentType:'application/octet-stream',upsert:false});
+ if(reservation.data.startsWith('r2:')){await writeUserR2(client,{kind:'series',owner:ownerId,id:activityId,sha},bytes);}
+ else{const storage=client.storage.from(BUCKET),sent=await storage.upload(reservation.data,new Blob([bytes]),{contentType:'application/octet-stream',upsert:false});
  if(sent.error){
   if(![sent.error.statusCode,sent.error.code,sent.error.error].some(v=>['409','23505','Duplicate','ResourceAlreadyExists'].includes(String(v))))throw new Error('No se pudo guardar la serie deportiva. Puedes reanudar.');
   const prior=await storage.download(reservation.data);if(prior.error||!prior.data||await seriesDigest(await prior.data.arrayBuffer())!==sha)throw new Error('La copia deportiva existente no supera la verificación.');
+ }
  }
  const finish=await client.rpc('complete_activity_series',{p_activity_id:activityId,p_sha:sha});
  if(finish.error)throw new Error('La serie quedó pendiente de verificar. Puedes reanudar.');
