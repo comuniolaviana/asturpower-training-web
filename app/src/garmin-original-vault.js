@@ -1,6 +1,6 @@
 // All original bytes are retained. The manifest hashes ordered 4 MiB chunks.
 // User JWT + Storage RLS only. No privileged key or public/signed download URL.
-import {readUserR2} from '../../shared/activity-r2-protocol.mjs';
+import {readUserR2,writeUserR2} from '../../shared/activity-r2-protocol.mjs';
 export const ORIGINAL_BUCKET='garmin-originals';
 export const ORIGINAL_CHUNK_BYTES=4*1024*1024;
 export const ORIGINAL_BUDGET_BYTES=800*1024*1024;
@@ -51,11 +51,12 @@ export async function uploadOriginal(client,ownerId,file,{signal,onProgress=()=>
  const row=rpcValue(reserved);
  if(row?.archive_id!==manifest.archive_id)throw new Error('No se pudo comprobar la reserva del archivo.');
  if(row.status==='ready')return {...manifest,filename,already_saved:true};
- const bucket=client.storage.from(ORIGINAL_BUCKET);let uploaded=0;
+ const useR2=row.storage_backend==='r2',bucket=useR2?null:client.storage.from(ORIGINAL_BUCKET);let uploaded=0;
  for(let i=0;i<manifest.chunks.length;i++){
   cancelled(signal);await ownSession(client,ownerId);cancelled(signal);
   const part=manifest.chunks[i],path=originalChunkPath(ownerId,manifest.archive_id,i,part.sha256);
   const bytes=file.slice(i*ORIGINAL_CHUNK_BYTES,i*ORIGINAL_CHUNK_BYTES+part.size);
+  if(useR2){await writeUserR2(client,{kind:'original',owner:ownerId,id:manifest.archive_id,index:i,sha:part.sha256},bytes,{signal});uploaded+=part.size;onProgress({stage:'uploading',done:uploaded,total:manifest.byte_size});continue;}
   const result=await bucket.upload(path,bytes,{upsert:false,contentType:'application/octet-stream',cacheControl:'0'});
   if(result.error){
    if(![result.error.statusCode,result.error.code,result.error.error].some(v=>['409','Duplicate','ResourceAlreadyExists'].includes(String(v))))
