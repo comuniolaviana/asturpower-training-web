@@ -33,18 +33,19 @@ export async function handleActivityR2(request,env,{clientFactory=createClient}=
    const userDb=clientFactory(env.SUPABASE_URL,env.SUPABASE_PUBLISHABLE_KEY,{...options,global:{headers:{Authorization:token}}});
    const verified=await userDb.auth.getUser(token.slice(7));
    if(verified.error||!verified.data?.user||verified.data.user.is_anonymous)return reject(401);
-   const body=JSON.parse(new TextDecoder().decode(await bounded(request,1024)));
-   ref=body.ref;operation='read';
+   const upload=request.headers.get('x-ap-r2-upload');
+   if(upload!==null){if(upload.length>1024||env.ASTURPOWER_R2_ENABLED!=='true')return reject();ref=JSON.parse(upload);operation='write';if(verified.data.user.id!==ref.owner)return reject();}
+   else{const body=JSON.parse(new TextDecoder().decode(await bounded(request,1024)));ref=body.ref;operation='read';}
    activityObjectKey(ref);
    if(ref.kind==='series'){
     const row=checked(await userDb.from('garmin_activity_series').select('sha256,byte_size,status,storage_backend').eq('athlete_id',ref.owner).eq('activity_id',ref.id).maybeSingle());
-    if(!row||row.status!=='ready'||row.storage_backend!=='r2'||row.sha256!==ref.sha)return reject();
+    if(!row||(operation==='read'?row.status!=='ready':!['uploading','ready'].includes(row.status))||row.storage_backend!=='r2'||row.sha256!==ref.sha)return reject();
     size=row.byte_size;
    }else{
     if(verified.data.user.id!==ref.owner)return reject();
     const row=checked(await userDb.from('garmin_original_archives').select('chunks,status,storage_backend').eq('owner_id',ref.owner).eq('archive_id',ref.id).maybeSingle());
     const part=row?.chunks?.[ref.index];
-    if(!row||row.status!=='ready'||row.storage_backend!=='r2'||part?.sha256!==ref.sha)return reject();
+    if(!row||(operation==='read'?row.status!=='ready':!['uploading','ready'].includes(row.status))||row.storage_backend!=='r2'||part?.sha256!==ref.sha)return reject();
     size=part.size;
    }
   }
