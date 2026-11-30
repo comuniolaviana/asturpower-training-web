@@ -37,5 +37,21 @@ test('automatic file ledger is service-only, reserves quota before GET, cannot r
   await db.exec('set role authenticated');
   await assert.rejects(db.query("select public.reserve_activity_r2('write',$1,3)",[key]),/permission denied/);
   await db.exec('reset role');
+  await db.exec(await read('supabase/migrations/20261130100000_r2_manual_history.sql'));
+  const manual='e'.repeat(64),manualKey='originals/'+A+'/'+manual+'/000000-'+HASH+'.bin';
+  await db.query("select set_config('request.jwt.claim.sub',$1,false)",[A]);await db.exec('set role authenticated');
+  const reservation=(await db.query("select public.reserve_garmin_original($1,'history.zip',3,$2,true) as result",[manual,JSON.stringify(chunks)])).rows[0].result;
+  assert.equal(reservation.storage_backend,'r2');
+  await assert.rejects(db.query('select public.complete_garmin_original($1)',[manual]),/incomplete/);
+  await db.exec('reset role');
+  assert.equal((await db.query("select byte_size,verified from public.activity_r2_objects where object_key=$1",[manualKey])).rows[0].verified,false);
+  await db.query('select public.verify_activity_r2($1,3)',[manualKey]);
+  await db.exec('set role authenticated');
+  assert.equal((await db.query('select public.complete_garmin_original($1) as result',[manual])).rows[0].result.status,'ready');
+  await db.exec('reset role');
+  await db.query("select set_config('request.jwt.claim.sub',$1,false)",[B]);await db.exec('set role authenticated');
+  assert.equal((await db.query('select archive_id from public.garmin_original_archives where archive_id=$1',[manual])).rows.length,0);
+  await assert.rejects(db.query('select public.complete_garmin_original($1)',[manual]),/not_found/);
+  await db.exec('reset role');
  }finally{await db.close();}
 });
