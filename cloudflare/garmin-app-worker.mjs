@@ -1,3 +1,4 @@
+import {handleActivityR2} from './activity-r2-service.mjs';
 import {resumeEffortRecords} from '../netlify/lib/effort-records-scheduler.mjs';
 // Isolated full staging adapter; private modules require explicit activation.
 import { createGarminStartHandler, createGarminStatusHandler, createGarminCallbackHandler,
@@ -47,7 +48,11 @@ export function createAppWorker(dependencies={}){
             enabled:env.ASTURPOWER_GARMIN_ACTIVITY_ENABLED==='true',
             configuration_format_ready:issues.length===0,configuration_invalid_fields:issues,
             configuration_problem_types:Object.fromEntries(issues.map(name=>[name,configurationProblem(env[name])])),
-            diagnostic_version:2},200));
+            r2_binding_ready:!!env.ACTIVITIES_BUCKET,r2_enabled:env.ASTURPOWER_R2_ENABLED==='true',diagnostic_version:3},200));
+        }
+        if(url.pathname==='/internal/activity-r2'){
+          if(env.SUPABASE_URL!==SUPABASE_URL)return protect(json({error:'app_not_configured'},503));
+          return protect(await handleActivityR2(request,env,{clientFactory:dependencies.createClientFn}));
         }
         if(url.pathname==='/garmin/activities'){
           if(env.SUPABASE_URL!==SUPABASE_URL)return protect(json({error:'app_not_configured'},503));
