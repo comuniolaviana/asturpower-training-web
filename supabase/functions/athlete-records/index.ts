@@ -1,4 +1,5 @@
 import {createClient} from 'npm:@supabase/supabase-js@2.118.0';
+import {createServerR2Client} from '../../../shared/activity-r2-protocol.mjs';
 import {calculateEffortBests} from '../_shared/effort-records.js';
 const ORIGIN='https://asturpower-garmin-dev.asturpower-training.workers.dev';
 const cors={'Access-Control-Allow-Origin':ORIGIN,'Access-Control-Allow-Headers':'authorization, apikey, content-type, x-client-info','Access-Control-Allow-Methods':'POST, OPTIONS','Cache-Control':'no-store'};
@@ -18,8 +19,11 @@ async function bounded(stream:ReadableStream<Uint8Array>){
 async function fetchCompressed(db:any,owner:string,item:any){
  try{
   if(!uuid(item.activity_id)||!/^[a-f0-9]{64}$/.test(item.sha256)||item.byte_size>4*1024*1024)throw Error();
-  const {data:blob,error}=await db.storage.from('garmin-sports-series').download(owner+'/'+item.activity_id+'/'+item.sha256+'.gz');if(error||!blob)throw Error();
-  const bytes=new Uint8Array(await blob.arrayBuffer());
+  const meta=await db.from('garmin_activity_series').select('storage_backend,sha256,status').eq('athlete_id',owner).eq('activity_id',item.activity_id).single();
+  if(meta.error||meta.data?.sha256!==item.sha256||meta.data.status!=='ready')throw Error();
+  let bytes:Uint8Array;
+  if(meta.data.storage_backend==='r2'){const r2=await createServerR2Client(db);bytes=await r2.read({kind:'series',owner,id:item.activity_id,sha:item.sha256},item.byte_size);}
+  else{const {data:blob,error}=await db.storage.from('garmin-sports-series').download(owner+'/'+item.activity_id+'/'+item.sha256+'.gz');if(error||!blob)throw Error();bytes=new Uint8Array(await blob.arrayBuffer());}
   const sha=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(b=>b.toString(16).padStart(2,'0')).join('');
   if(bytes.length!==item.byte_size||sha!==item.sha256)throw Error();
   return bytes;
