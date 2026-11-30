@@ -37,3 +37,10 @@ export async function readUserR2(client,ref,{signal}={}){
  if(!response.ok)throw Error('No se pudo recuperar el archivo autorizado.');
  return response.blob();
 }
+
+export async function writeUserR2(client,ref,bytes,{signal}={}){
+ const result=await client.auth.getSession(),token=result.data?.session?.access_token;
+ if(result.error||!token)throw Error('Sesión no disponible.');
+ const response=await fetch(R2_ROUTE,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/octet-stream','x-ap-r2-upload':JSON.stringify(ref)},body:bytes,signal,cache:'no-store'});
+ if(!response.ok)throw Error('No se pudo guardar el fragmento en R2. Conserva el original y reanuda la importación.');
+}
