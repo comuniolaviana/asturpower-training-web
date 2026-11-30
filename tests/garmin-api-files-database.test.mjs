@@ -11,6 +11,7 @@ test('automatic file ledger is service-only, reserves quota before GET, cannot r
   for(const p of ['20261105182658_garmin_original_archives.sql','20261105182926_garmin_original_rpc_boundary.sql','20261106083345_import_garmin_export_summaries.sql','20261106091521_garmin_full_original_catalog.sql','20261106110526_garmin_fit_sport_analysis.sql','20261106134409_coach_fit_metrics_explicit_consent.sql','20261106134834_protect_fit_original_filenames_from_coach.sql','20261106164038_garmin_sports_series_and_diagnostics.sql','20261106195749_garmin_recorded_session_load.sql'])await db.exec(await read('supabase/migrations/'+p));
   await db.exec(`create schema extensions;create function extensions.hmac(bytea,bytea,text) returns bytea language sql as $$ select decode(repeat('a',64),'hex') $$;create schema net;create function net.http_post(url text,headers jsonb,body jsonb,timeout_milliseconds integer) returns bigint language sql as $$ select 1::bigint $$;create table asturpower_private.push_config(singleton boolean primary key,hook_secret text);insert into asturpower_private.push_config values(true,'test-only');`);
   await db.exec(await read('supabase/migrations/20261108083319_automatic_garmin_files.sql'));
+  await db.exec(await read('supabase/migrations/20261130092500_r2_activity_storage.sql'));
   for(const id of [A,B]){await db.query('insert into auth.users(id) values($1)',[id]);await db.query('insert into public.profiles(user_id,display_name) values($1,$2)',[id,'Prueba']);await db.query("insert into public.user_roles(user_id,role) values($1,'athlete')",[id]);}
   await db.query("insert into public.garmin_connections(athlete_id,garmin_user_id,access_token_ciphertext,refresh_token_ciphertext,access_expires_at,refresh_expires_at,permissions,connected_at) values($1,'provider-1','ciphertext','ciphertext',now()+interval '1 day',now()+interval '2 day',array['ACTIVITY_EXPORT'],'2026-11-01')",[A]);
   const start=owner=>db.query("select public.start_garmin_api_file($1,'provider-1','12345',$2,'FIT','2026-11-08','{\"activityId\":\"12345\"}') as result",[owner,HASH]);
@@ -21,5 +22,20 @@ test('automatic file ledger is service-only, reserves quota before GET, cannot r
   await db.query("insert into storage.objects values('garmin-originals',$1,'{\"size\":3}')",[A+'/'+ARCHIVE+'/000000-'+HASH+'.bin']);
   await db.query('select public.finish_garmin_api_original($1)',[job.id]);assert.equal((await db.query('select status from public.garmin_api_files')).rows[0].status,'stored');
   assert.ok((await db.query('select public.claim_garmin_api_file($1) as job',[job.id])).rows[0].job.lease_token);assert.equal((await db.query('select public.claim_garmin_api_file($1) as job',[job.id])).rows[0].job,null);
+  // R2 jobs are separate from legacy storage and may not finish before verification.
+  const r2job=(await db.query("select public.start_garmin_api_file_r2($1,'provider-1','12346',$2,'FIT','2026-11-08','{\"activityId\":\"12346\"}') as result",[A,'c'.repeat(64)])).rows[0].result;
+  assert.equal(r2job.download,true);
+  const archive='d'.repeat(64),key='originals/'+A+'/'+archive+'/000000-'+HASH+'.bin';
+  await db.query('select public.stage_garmin_api_original_r2($1,$2)',[r2job.id,{archive_id:archive,byte_size:3,chunks}]);
+  await assert.rejects(db.query('select public.finish_garmin_api_original($1)',[r2job.id]),/incomplete/);
+  assert.equal((await db.query("select public.reserve_activity_r2('read',$1,0) as allowed",[key])).rows[0].allowed,false);
+  assert.equal((await db.query("select public.reserve_activity_r2('write',$1,3) as allowed",[key])).rows[0].allowed,true);
+  await assert.rejects(db.query('select public.finish_garmin_api_original($1)',[r2job.id]),/incomplete/);
+  await db.query("select public.verify_activity_r2($1,3)",[key]);
+  await db.query('select public.finish_garmin_api_original($1)',[r2job.id]);
+  assert.equal((await db.query('select status,storage_backend from public.garmin_api_files where id=$1',[r2job.id])).rows[0].status,'stored');
+  await db.exec('set role authenticated');
+  await assert.rejects(db.query("select public.reserve_activity_r2('write',$1,3)",[key]),/permission denied/);
+  await db.exec('reset role');
  }finally{await db.close();}
 });
