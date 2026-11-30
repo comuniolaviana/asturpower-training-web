@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {sportsSeriesReservationMessage} from '../app/src/garmin-sports-series.js';
 
-test('presupuesto deportivo agotado: indica 800 MiB y evita repetir importaciones inútiles',()=>{
+test('presupuesto deportivo agotado: indica límite preventivo y evita repetir importaciones inútiles',()=>{
  const message=sportsSeriesReservationMessage({code:'54000',message:'series_storage_budget_exceeded'});
- assert.match(message,/800 MiB/);
+ assert.match(message,/presupuesto interno de seguridad/);
  assert.match(message,/No repitas la importación/);
  assert.match(message,/no se han borrado/);
 });
