@@ -1,3 +1,4 @@
+import {createServerR2Client} from '../../../shared/activity-r2-protocol.mjs';
 import {decodeCompleteFit} from '../../../app/src/garmin-full-fit.js';
 import {analyzeFitDecoded,derivedFitRow} from '../../../app/src/garmin-fit-analysis.js';
 import {buildSportSeries} from '../../../shared/garmin-sport-data.mjs';
@@ -14,17 +15,18 @@ export function decodeApiFit(bytes,job){
 }
 export async function processApiFile(db,job){
  const owner=job.athlete_id;
+ const useR2=job.storage_backend==='r2',r2=useR2?await createServerR2Client(db):null;
  const permitted=async()=>{
   const connection=checked(await db.from('garmin_connections').select('garmin_user_id,permissions,connected_at').eq('athlete_id',owner).maybeSingle());
   if(!connection||connection.garmin_user_id!==job.garmin_user_id||!connection.permissions?.includes('ACTIVITY_EXPORT')||Date.parse(connection.connected_at)>Date.parse(job.received_at))throw Error('connection_changed');
  };
  await permitted();
- const archive=checked(await db.from('garmin_original_archives').select('archive_id,byte_size,chunks,status').eq('owner_id',owner).eq('archive_id',job.archive_id).single());
- if(archive.status!=='ready'||archive.byte_size>50*1024*1024||await originalIdentity(archive.chunks,archive.byte_size)!==archive.archive_id)throw Error('original_manifest_invalid');
+ const archive=checked(await db.from('garmin_original_archives').select('archive_id,byte_size,chunks,status,storage_backend').eq('owner_id',owner).eq('archive_id',job.archive_id).single());
+ if((archive.storage_backend||'supabase')!==(job.storage_backend||'supabase')||archive.status!=='ready'||archive.byte_size>50*1024*1024||await originalIdentity(archive.chunks,archive.byte_size)!==archive.archive_id)throw Error('original_manifest_invalid');
  const bytes=new Uint8Array(archive.byte_size);let at=0;
  for(let i=0;i<archive.chunks.length;i++){
-  const part=archive.chunks[i],path=originalChunkPath(owner,archive.archive_id,i,part.sha256),blob=checked(await db.storage.from('garmin-originals').download(path));
-  const raw=new Uint8Array(await blob.arrayBuffer());if(raw.length!==part.size||await sha256(raw)!==part.sha256)throw Error('original_integrity_failed');bytes.set(raw,at);at+=raw.length;
+  const part=archive.chunks[i],path=originalChunkPath(owner,archive.archive_id,i,part.sha256);
+  const raw=useR2?await r2.read({kind:'original',owner,id:archive.archive_id,index:i,sha:part.sha256},part.size):new Uint8Array(await checked(await db.storage.from('garmin-originals').download(path)).arrayBuffer());if(raw.length!==part.size||await sha256(raw)!==part.sha256)throw Error('original_integrity_failed');bytes.set(raw,at);at+=raw.length;
  }
  if(at!==archive.byte_size)throw Error('original_integrity_failed');
  const {decoded,fit,series}=decodeApiFit(bytes,job),session=decoded.messages.sessionMesgs[0];
@@ -49,11 +51,12 @@ export async function processApiFile(db,job){
  const compressed=new Uint8Array(await new Response(new Blob([json]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
  if(compressed.length>4*1024*1024)throw Error('series_size_limit');const sha=await sha256(compressed);
  // The job already reserves the complete 4 MiB series allocation.
- const existing=checked(await db.from('garmin_activity_series').select('sha256,status').eq('athlete_id',owner).eq('activity_id',activity.id).maybeSingle());
- if(existing&&existing.sha256!==sha)throw Error('existing_series_requires_review');
- if(!existing)checked(await db.from('garmin_activity_series').insert({athlete_id:owner,activity_id:activity.id,sha256:sha,byte_size:compressed.length,status:'uploading'}));
- const path=owner+'/'+activity.id+'/'+sha+'.gz',sent=await db.storage.from('garmin-sports-series').upload(path,compressed,{contentType:'application/octet-stream',upsert:false});
- if(sent.error){const prior=checked(await db.storage.from('garmin-sports-series').download(path));if(await sha256(await prior.arrayBuffer())!==sha)throw Error('series_integrity_failed');}
+ const existing=checked(await db.from('garmin_activity_series').select('sha256,status,storage_backend').eq('athlete_id',owner).eq('activity_id',activity.id).maybeSingle());
+ if(existing&&(existing.sha256!==sha||(existing.storage_backend||'supabase')!==(useR2?'r2':'supabase')))throw Error('existing_series_requires_review');
+ if(!existing)checked(await db.from('garmin_activity_series').insert({athlete_id:owner,activity_id:activity.id,sha256:sha,byte_size:compressed.length,status:'uploading',storage_backend:useR2?'r2':'supabase'}));
+ if(useR2){await r2.write({kind:'series',owner,id:activity.id,sha},compressed);}
+ else{const path=owner+'/'+activity.id+'/'+sha+'.gz',sent=await db.storage.from('garmin-sports-series').upload(path,compressed,{contentType:'application/octet-stream',upsert:false});
+ if(sent.error){const prior=checked(await db.storage.from('garmin-sports-series').download(path));if(await sha256(await prior.arrayBuffer())!==sha)throw Error('series_integrity_failed');}}
  await permitted();
  checked(await db.from('garmin_activity_series').update({status:'ready'}).eq('athlete_id',owner).eq('activity_id',activity.id).eq('sha256',sha));
  if(typeof session.avgPower==='number'&&Number.isFinite(session.avgPower)&&session.avgPower>=0&&session.avgPower<=3500)checked(await db.from('activities').update({avg_power_watts:Math.round(session.avgPower)}).eq('athlete_id',owner).eq('id',activity.id));
