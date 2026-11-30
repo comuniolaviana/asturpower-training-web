@@ -27,6 +27,11 @@ ASTURPOWER_GARMIN_ENABLED = "true"
 ASTURPOWER_GARMIN_TRAINING_ENABLED = "true"
 ASTURPOWER_GARMIN_ACTIVITY_ENABLED = "true"
 
+# Private Standard R2 bucket provisioned in the Cloudflare dashboard.
+[[r2_buckets]]
+binding = "ACTIVITIES_BUCKET"
+bucket_name = "asturpower-activities"
+
 [triggers]
 # Drain encrypted deliveries every five minutes; no public processing endpoint.
 crons = ["*/5 * * * *"]
@@ -34,5 +39,5 @@ crons = ["*/5 * * * *"]
 [observability]
 enabled = true
 # Preserve the invocation logs explicitly enabled for debugging in Cloudflare.
-# No secret values, paid binding or custom domain. Activity activation is separate.
+# No secret values or custom domain. R2 Standard is usage-metered; activity activation is separate.
 # User explicitly authorized Activity reception in staging on 2026-11-05.
