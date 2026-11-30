@@ -1,4 +1,5 @@
 // Share activity sport measurements, never the account ZIP or location/identity fields.
+import {readUserR2} from '../../shared/activity-r2-protocol.mjs';
 import {chartPreview} from './garmin-fit-charts.js';
 import {mountFitCharts} from './garmin-fit-chart-ui.js';
 const BUCKET='garmin-sports-series',MAX=4*1024*1024,MAX_JSON=64*1024*1024;
@@ -45,12 +46,12 @@ export async function saveSportSeries(client,ownerId,activityId,decoded){
 }
 export async function loadSportSeries(client,userId,athleteId,activityId){
  await assertUser(client,userId);
- const result=await client.from('garmin_activity_series').select('sha256,byte_size,status').eq('athlete_id',athleteId).eq('activity_id',activityId).maybeSingle();
+ const result=await client.from('garmin_activity_series').select('sha256,byte_size,status,storage_backend').eq('athlete_id',athleteId).eq('activity_id',activityId).maybeSingle();
  if(result.error)throw new Error('No se pudo comprobar el permiso sobre las series.');
  const meta=result.data;
  if(!meta||meta.status!=='ready')return null;
  if(!/^[a-f0-9]{64}$/.test(meta.sha256)||meta.byte_size>MAX)throw new Error('Referencia deportiva no válida.');
- const response=await client.storage.from(BUCKET).download(athleteId+'/'+activityId+'/'+meta.sha256+'.gz');
+ const response=meta.storage_backend==='r2'?{data:await readUserR2(client,{kind:'series',owner:athleteId,id:activityId,sha:meta.sha256})}:await client.storage.from(BUCKET).download(athleteId+'/'+activityId+'/'+meta.sha256+'.gz');
  if(response.error||!response.data)throw new Error('No se pudieron recuperar las series autorizadas.');
  const bytes=new Uint8Array(await response.data.arrayBuffer());
  if(bytes.length!==meta.byte_size||await seriesDigest(bytes)!==meta.sha256)throw new Error('La serie deportiva no supera la verificación de integridad.');

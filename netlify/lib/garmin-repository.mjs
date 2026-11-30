@@ -1,6 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { resolvePublicConfig } from '../functions/public-config.mjs';
 import { GarminError, demand, createGarminTransport } from './garmin-protocol.mjs';
+import {activityR2Store} from '../../cloudflare/activity-r2-service.mjs';
 import {receiveGarminFile} from './garmin-file-receiver.mjs';
 import {usableAccessToken} from './garmin-training-service.mjs';
 
@@ -23,7 +24,9 @@ export function createGarminRepository(env,clientFactory=createClient){
       // can be reserved or consumed. The caller already holds the athlete lease.
       const call=createGarminTransport({reserve:(id,oauth)=>this.reserve(id,oauth)});
       const accessToken=await usableAccessToken(connection,env,this,call);
-      return receiveGarminFile({db,event,connection,receivedAt,accessToken});
+      const useR2=env.ASTURPOWER_R2_ENABLED==='true';
+      const r2=useR2?activityR2Store(db,env.ACTIVITIES_BUCKET):null;
+      return receiveGarminFile({db,event,connection,receivedAt,accessToken,r2});
     },
     async resumeFiles(){checked(await db.rpc('resume_garmin_api_files'));},
     async lease(key,owner){return checked(await db.rpc('claim_garmin_lock',{p_key:key,p_owner:owner,p_ttl_seconds:120}))===true;},
