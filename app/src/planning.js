@@ -105,18 +105,26 @@ export async function deletePlannedWorkout(client,coachId,workoutId){
   return removed[0];
 }
 
-export async function mountPlanner({root,client,user,role,initialDate}) {
+// Restore explicit historical browsing within the same day, but never trap an
+// athlete in an old saved month after opening the app on another day.
+export function calendarStart(stored={},initialDate=null,today=new Date()){
+ const todayKey=isoDate(today);
+ const explicit=typeof initialDate==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(initialDate)?initialDate:null;
+ const prior=stored.visitedOn===todayKey&&typeof stored.month==='string'&&/^\d{4}-(0[1-9]|1[0-2])$/.test(stored.month)?stored.month:null;
+ const candidate=explicit|| (prior&&typeof stored.day==='string'&&stored.day.startsWith(prior+'-')&&/^\d{4}-\d{2}-\d{2}$/.test(stored.day)?stored.day:prior?prior+'-01':todayKey);
+ const dt=new Date(candidate+'T12:00:00');
+ const valid=Number.isFinite(+dt)&&isoDate(dt)===candidate&&dt.getFullYear()>=1990&&dt.getFullYear()<=today.getFullYear()+1;
+ return {day:valid?candidate:todayKey,month:new Date(valid?dt.getFullYear():today.getFullYear(),valid?dt.getMonth():today.getMonth(),1),explicit:!!explicit||!!prior};
+}
+
+export async function mountPlanner({root,client,user,role,initialDate,now=()=>new Date()}) {
   if(!root||!client?.from||!user?.id||!['coach','athlete'].includes(role))return;
   const win=root.ownerDocument.defaultView;
   const stored=readPreference(win,user.id,'calendar-'+role);
-  const requestedDate=/^\d{4}-\d{2}-\d{2}$/.test(initialDate||'')?initialDate:null;
-  const storedMonth=/^\d{4}-(0[1-9]|1[0-2])$/.test(stored.month||'')?stored.month:null;
-  let month=requestedDate?new Date(requestedDate+'T12:00:00'):storedMonth?new Date(storedMonth+'-01T12:00:00'):new Date();
-  if(month.getFullYear()<1990||month.getFullYear()>new Date().getFullYear()+1)month=new Date();
-  month=new Date(month.getFullYear(),month.getMonth(),1);
-  let day=requestedDate||(typeof stored.day==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(stored.day)&&stored.day.startsWith(isoDate(month).slice(0,7))?stored.day:storedMonth?isoDate(month):isoDate(new Date()));
+  const initial=calendarStart(stored,initialDate,now());
+  let month=initial.month,day=initial.day,chooseRecent=!initial.explicit;
   let workouts=[],activities=[],athletes=[],fitMetrics=new Map(),notice='',busy=false,editingId=null,deleteId=null,selectedAthlete=role==='coach'&&typeof stored.athleteId==='string'?stored.athleteId:'',detailDispose=()=>{},loadEpoch=0;
-  const rememberCalendar=()=>savePreference(win,user.id,'calendar-'+role,{month:isoDate(month).slice(0,7),day,athleteId:role==='coach'?selectedAthlete:''});
+  const rememberCalendar=()=>savePreference(win,user.id,'calendar-'+role,{month:isoDate(month).slice(0,7),day,visitedOn:isoDate(now()),athleteId:role==='coach'?selectedAthlete:''});
   const localDay=timestamp=>isoDate(new Date(timestamp));
   const range=()=>[isoDate(month),isoDate(new Date(month.getFullYear(),month.getMonth()+1,1))];
 
@@ -132,7 +140,7 @@ export async function mountPlanner({root,client,user,role,initialDate}) {
         .gte('scheduled_date',start).lt('scheduled_date',end)
         .order('scheduled_date',{ascending:true});
       if(ticket!==loadEpoch||!root.isConnected)return;
-      const nextWorkouts=assertResult(result);
+      const nextWorkouts=result.error?[]:assertResult(result);
       // RLS limits both athlete and coach to activities they are authorized to see.
       // Include adjacent UTC days so local dates close to midnight are not lost.
       const firstUtc=new Date(Date.UTC(month.getFullYear(),month.getMonth(),0)).toISOString();
@@ -173,8 +181,14 @@ export async function mountPlanner({root,client,user,role,initialDate}) {
         }
       }
       if(ticket!==loadEpoch||!root.isConnected)return;
-      workouts=nextWorkouts;activities=nextActivities;fitMetrics=nextMetrics;athletes=nextAthletes;notice='';
+      workouts=nextWorkouts;activities=nextActivities;fitMetrics=nextMetrics;athletes=nextAthletes;notice=result.error?'No se pudieron cargar las sesiones planificadas. Las actividades realizadas se muestran por separado.':'';
       if(role==='coach'&&selectedAthlete&&!athletes.some(a=>a.id===selectedAthlete))selectedAthlete='';
+      if(chooseRecent&&role==='athlete'){
+       const prefix=isoDate(month).slice(0,7);
+       const days=activities.map(a=>localDay(a.started_at)).filter(d=>d.startsWith(prefix+'-')).sort();
+       if(days.length&&!days.includes(day)&&!workouts.some(w=>w.scheduled_date===day))day=days.at(-1);
+      }
+      chooseRecent=false;
     } catch(error) {
       if(ticket!==loadEpoch||!root.isConnected)return;
       workouts=[];activities=[];fitMetrics=new Map();athletes=[];
@@ -210,14 +224,31 @@ export async function mountPlanner({root,client,user,role,initialDate}) {
       if(!/^\d{4}-\d{2}$/.test(jump.value))return;
       const [y,m]=jump.value.split('-').map(Number);
       if(y<1990||y>new Date().getFullYear()+1||m<1||m>12)return;
-      month=new Date(y,m-1,1);day=isoDate(month);editingId=null;deleteId=null;void load();
+      chooseRecent=false;month=new Date(y,m-1,1);day=isoDate(month);editingId=null;deleteId=null;void load();
     });
     heading.append(
       button('‹','ap-nav',()=>move(-1)),
       node('h3','',title),
       button('›','ap-nav',()=>move(1))
     );
-    wrap.append(heading,node('label','ap-muted','Ir directamente a otro mes del historial'),jump);
+    const shortcuts=node('div','ap-workout-actions');
+    shortcuts.append(button('Hoy','ap-action',()=>{chooseRecent=false;const today=now();month=new Date(today.getFullYear(),today.getMonth(),1);day=isoDate(today);editingId=null;deleteId=null;void load();}));
+    shortcuts.append(button('Última actividad','ap-action',async()=>{
+      const ticket=loadEpoch;
+      try{
+       let q=client.from('activities').select('started_at').order('started_at',{ascending:false}).limit(1);
+       if(role==='athlete')q=q.eq('athlete_id',user.id);else if(selectedAthlete)q=q.eq('athlete_id',selectedAthlete);
+       const latest=assertResult(await q);
+       if(ticket!==loadEpoch||!root.isConnected)return;
+       if(!latest.length){notice='No hay actividades registradas para esta selección.';paint();return;}
+       const dt=new Date(latest[0].started_at);
+       if(!Number.isFinite(+dt))throw Error('Fecha de actividad no válida.');
+       chooseRecent=false;month=new Date(dt.getFullYear(),dt.getMonth(),1);day=isoDate(dt);editingId=null;deleteId=null;void load();
+      }catch{if(ticket===loadEpoch&&root.isConnected){notice='No se pudo consultar la última actividad.';paint();}}
+    }));
+    wrap.append(heading,shortcuts,node('label','ap-muted','Ir directamente a otro mes del historial'),jump);
+    const monthActivities=visibleActivities.filter(a=>localDay(a.started_at).startsWith(isoDate(month).slice(0,7)+'-'));
+    wrap.append(node('p','ap-muted',monthActivities.length+' '+(monthActivities.length===1?'actividad realizada':'actividades realizadas')+' este mes'));
     const grid=node('div','ap-grid');
     grid.setAttribute('aria-label','Calendario de '+title);
     for(const label of WEEKDAYS)grid.append(node('span','ap-dayname',label));
@@ -289,16 +320,17 @@ export async function mountPlanner({root,client,user,role,initialDate}) {
     }
     wrap.append(list);
     const doneToday=visibleActivities.filter(a=>localDay(a.started_at)===day);
-    if(doneToday.length){
+    {
       const done=node('section','ap-box');
       done.append(node('h3','','Actividades realizadas · '+day.split('-').reverse().join('/')));
+      if(!doneToday.length)done.append(node('p','ap-muted','No hay actividades realizadas en este día.'));
       for(const activity of doneToday){
         const entry=button('','ap-workout ap-activity-open',()=>openActivity(activity));entry.dataset.activityId=activity.id;entry.setAttribute('aria-label','Ver actividad: '+activity.title);entry.append(node('strong','',activity.title));
         const athlete=athletes.find(a=>a.id===activity.athlete_id)?.name;
         const km=activity.distance_meters===null?'':(' · '+(activity.distance_meters/1000).toLocaleString('es-ES',{maximumFractionDigits:2})+' km');
         const pulse=activity.avg_heart_rate===null?'':(' · '+activity.avg_heart_rate+' lpm');
         const watts=activity.avg_power_watts===null?'':(' · '+activity.avg_power_watts+' W');
-        entry.append(node('p','',(SPORTS[activity.sport]||activity.sport)+' · '+Math.round(activity.duration_seconds/60)+' min'+km+pulse+watts+(athlete?' · '+athlete:'')));
+        entry.append(node('p','',(SPORTS[activity.sport]||(activity.sport==='walking'?'Caminata':activity.sport))+' · '+Math.round(activity.duration_seconds/60)+' min'+km+pulse+watts+(athlete?' · '+athlete:'')));
         const derived=fitMetrics.get(activity.id);
         if(derived){
          const np=derived.normalized_power_watts===null?'NP sin datos suficientes':'NP '+Number(derived.normalized_power_watts).toLocaleString('es-ES',{maximumFractionDigits:1})+' W';
@@ -308,6 +340,17 @@ export async function mountPlanner({root,client,user,role,initialDate}) {
         entry.append(node('span','ap-activity-link','Ver actividad y gráficas →'));done.append(entry);
       }
       wrap.append(done);
+    }
+    if(monthActivities.length){
+      const monthly=node('section','ap-box');
+      monthly.append(node('h3','','Actividades realizadas este mes'));
+      for(const a of [...monthActivities].sort((a,b)=>b.started_at.localeCompare(a.started_at))){
+        const row=button('','ap-workout ap-activity-open',()=>openActivity(a));
+        row.dataset.monthActivityId=a.id;
+        row.append(node('strong','',a.title),node('p','',localDay(a.started_at).split('-').reverse().join('/')+' · '+(SPORTS[a.sport]||(a.sport==='walking'?'Caminata':a.sport))+' · '+Math.round(a.duration_seconds/60)+' min'+(athletes.find(p=>p.id===a.athlete_id)?' · '+athletes.find(p=>p.id===a.athlete_id).name:'')));
+        row.append(node('span','ap-activity-link','Ver actividad y gráficas →'));monthly.append(row);
+      }
+      wrap.append(monthly);
     }
     if(role==='coach')wrap.append(workoutForm());
     const dialog=node('dialog','ap-activity-dialog');dialog.setAttribute('aria-label','Detalle de actividad');
@@ -322,7 +365,7 @@ export async function mountPlanner({root,client,user,role,initialDate}) {
   }
 
   function move(step) {
-    month=new Date(month.getFullYear(),month.getMonth()+step,1);
+    chooseRecent=false;month=new Date(month.getFullYear(),month.getMonth()+step,1);
     day=isoDate(month);
     editingId=null;deleteId=null;
     void load();
