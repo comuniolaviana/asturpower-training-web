@@ -11,7 +11,7 @@
   const main=document.createElement('main');main.className='loading-screen';
   const title=document.createElement('h1');title.textContent='No hemos podido abrir AsturPower';
   const note=document.createElement('p');note.textContent='La aplicación no ha terminado de cargar. Puedes abrir de nuevo la versión actual. Tus datos siguen guardados.';
-  const link=document.createElement('a');link.className='button primary';link.textContent='Reabrir aplicación';link.href='/?recuperar='+Date.now();
+  const link=document.createElement('a');link.className='button primary';link.textContent='Reabrir aplicación';link.href='/recuperar.html';
   main.append(title,note,link);root.replaceChildren(main);
  }
  function onError(event){if(event.target?.tagName==='SCRIPT'||event.error)recover();}
