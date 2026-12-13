@@ -49,9 +49,11 @@ export function mountApp(root, client, { fixture = false, teamRequest = requestT
     if (restoredFor === userId) return;
     restoredFor = userId;
     const prior = readPreference(win, userId, 'shell');
-    if (!oauthResult && params.get('view') !== 'news' && validViews.has(prior.view)) view = prior.view;
+    // Explicit recovery must never reopen the potentially failing saved screen.
+    if (params.has('recuperar') && !oauthResult) { view = 'overview'; query = ''; }
+    else if (!oauthResult && params.get('view') !== 'news' && validViews.has(prior.view)) view = prior.view;
     preferredRole = ['coach','athlete','admin'].includes(prior.preferredRole) ? prior.preferredRole : null;
-    query = typeof prior.query === 'string' ? prior.query.slice(0,100) : '';
+    query = !params.has('recuperar') && typeof prior.query === 'string' ? prior.query.slice(0,100) : '';
   }
   function rememberWorkspace() {
     if (user?.id) savePreference(win,user.id,'shell',{view,preferredRole,query});
@@ -166,7 +168,7 @@ export function mountApp(root, client, { fixture = false, teamRequest = requestT
   function accessError() {
     accessFailed = true;
     data = null;
-    root.innerHTML = `${banner}<main class="loading-screen">${brand}<h1>No hemos podido cargar tu espacio.</h1><p>AsturPower está tardando demasiado en responder. Puedes volver a intentarlo o reabrir la aplicación. Tus datos siguen guardados.</p><button class="button primary" data-refresh>Volver a intentar</button><a class="button secondary" href="/?recuperar=${Date.now()}">Reabrir aplicación</a><button class="button secondary" data-logout>Cerrar sesión</button></main>`;
+    root.innerHTML = `${banner}<main class="loading-screen">${brand}<h1>No hemos podido cargar tu espacio.</h1><p>AsturPower está tardando demasiado en responder. Puedes volver a intentarlo o reabrir la aplicación. Tus datos siguen guardados.</p><button class="button primary" data-refresh>Volver a intentar</button><a class="button secondary" href="/recuperar.html">Reabrir aplicación</a><button class="button secondary" data-logout>Cerrar sesión</button></main>`;
   }
 
   async function sync() {
