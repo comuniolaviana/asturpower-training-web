@@ -54,3 +54,17 @@ test('saved UI choices belong to one account, cannot mix other athletes or roles
  assert.equal(readPreference(win,IDs.a,'calendar-athlete').month,'2026-11');
  win.close();
 });
+
+
+test('explicit recovery opens Inicio instead of the saved screen, without clearing the account session',async()=>{
+ const dom=new JSDOM('<div id="app"></div>',{url:'https://app.example/?recuperar=1',pretendToBeVisual:true});
+ const win=dom.window,root=win.document.querySelector('#app'),client=fakeClient();
+ savePreference(win,IDs.coach,'shell',{view:'team',query:'Lucía',preferredRole:'coach'});
+ win.localStorage.setItem('asturpower-dev-auth','session-fixture');
+ const dispose=mountApp(root,client);await flush();
+ assert.equal(root.querySelector('.nav-item[data-view="overview"]')?.getAttribute('aria-current'),'page');
+ assert.equal(readPreference(win,IDs.coach,'shell').view,'overview');
+ assert.equal(win.localStorage.getItem('asturpower-dev-auth'),'session-fixture');
+ assert.equal(readPreference(win,IDs.coach,'shell').preferredRole,'coach');
+ dispose();win.close();
+});
