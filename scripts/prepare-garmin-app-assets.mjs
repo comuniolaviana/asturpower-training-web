@@ -9,7 +9,7 @@ await cp(new URL('../dist-app/assets/',import.meta.url),new URL('assets/',target
 for(const name of ['privacidad-garmin.html','garmin-privacy.css','privacidad.html','privacy.css']){
   await cp(new URL('../dist-app/'+name,import.meta.url),new URL(name,target));
 }
-for(const name of ['manifest.webmanifest','offline.html','offline.css','offline-recovery.js','startup-recovery.js','icons','push-sw.js']){
+for(const name of ['manifest.webmanifest','offline.html','offline.css','offline-recovery.js','startup-recovery.js','recuperar.html','recuperar.js','icons','push-sw.js']){
   await cp(new URL('../dist-app/'+name,import.meta.url),new URL(name,target),{recursive:true});
 }
 const files=['/index.html','/offline.html','/offline.css','/offline-recovery.js','/startup-recovery.js','/manifest.webmanifest'];
