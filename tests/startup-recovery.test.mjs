@@ -11,7 +11,7 @@ test('a stalled saved-session lookup ends with recovery and late data cannot rep
  const dom=new JSDOM('<div id="app"></div>',{url:'https://app.example'}),root=dom.window.document.querySelector('#app'),client=fakeClient();
  let finish;client.auth.getUser=()=>new Promise(r=>finish=r);
  const dispose=mountApp(root,client,{accessTimeoutMs:15});
- await pause(30);assert.ok(root.querySelector('[data-refresh]'));assert.match(root.textContent,/Tus datos siguen guardados/);assert.ok(root.querySelector('a[href^="/?recuperar="]'));
+ await pause(30);assert.ok(root.querySelector('[data-refresh]'));assert.match(root.textContent,/Tus datos siguen guardados/);assert.ok(root.querySelector('a[href="/recuperar.html"]'));
  root.querySelector('[data-logout]').click();await flush();
  finish({data:{user:client.state.user},error:null});await flush();
  assert.ok(root.querySelector('#login-form'));assert.ok(!root.textContent.includes('Lucía Ejemplo'));
@@ -43,7 +43,7 @@ test('a failed app module offers an independent fresh navigation without clearin
  win.dispatchEvent(new win.ErrorEvent('error',{error:new Error('module unavailable')}));
  assert.match(win.document.querySelector('#app').textContent,/Reabrir aplicación/);
  assert.equal(win.sessionStorage.getItem('asturpower-dev-auth'),'retained-session');
- assert.ok(win.document.querySelector('a').href.startsWith('https://app.example/?recuperar='));
+ assert.equal(win.document.querySelector('a').href,'https://app.example/recuperar.html');
  win.close();
  const active=new JSDOM('<div id="app"><p data-boot-placeholder>Preparando</p></div>',{url:'https://app.example',runScripts:'outside-only'});
  active.window.eval(source);active.window.document.querySelector('#app').innerHTML='<form>Importación activa</form>';
